@@ -1,0 +1,14 @@
+{
+  "name": "bingo-night",
+  "version": "1.0.0",
+  "description": "Zero-dependency Bingo host & player web app for Zoom events with exact server-side claim ordering.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT"
+}

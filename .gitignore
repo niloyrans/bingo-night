@@ -1,0 +1,9 @@
+# Runtime game state and host secrets (auto-generated when running)
+game-data.json
+game-data.json.tmp
+host-link.txt
+
+# OS / editor clutter
+.DS_Store
+Thumbs.db
+*.log

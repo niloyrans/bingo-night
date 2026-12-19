@@ -1,0 +1,727 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Bingo Night</title>
+<style>
+/* Layout: bingo hall. The called ball and your card on the left, the claims ledger on the right. */
+:root{
+  --bg:#f2f3f8; --panel:#ffffff; --panel-2:#f7f8fc; --fg:#1a1c29; --muted:#5b6077; --line:#dcdfea;
+  --accent:#d92f64; --accent-fg:#ffffff; --mark:rgba(217,47,100,.14);
+  --b:#2c6be0; --i:#d8433a; --n:#7448d0; --g:#1b9356; --o:#d98207; --on-ball:#ffffff;
+  --ok:#17844d; --ok-bg:rgba(23,132,77,.1); --bad:#c32f37; --bad-bg:rgba(195,47,55,.09); --warn-bg:rgba(217,130,7,.13);
+  --display:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --body:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --r:14px; color-scheme:light;
+}
+@media (prefers-color-scheme: dark){:root{
+  --bg:#11121a; --panel:#1a1c28; --panel-2:#212433; --fg:#eceef7; --muted:#9ba1ba; --line:#2d3043;
+  --accent:#ff5b8c; --accent-fg:#1a0a10; --mark:rgba(255,91,140,.2);
+  --b:#6a98f2; --i:#f2776d; --n:#a688f2; --g:#46c985; --o:#f3ad4b; --on-ball:#11121a;
+  --ok:#4fd08e; --ok-bg:rgba(79,208,142,.12); --bad:#f37179; --bad-bg:rgba(243,113,121,.13); --warn-bg:rgba(243,173,75,.13);
+  color-scheme:dark;
+}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--body);font-size:15px;line-height:1.5;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:16px 40px}
+.wrap{max-width:1180px;margin:0 auto;display:flex;flex-direction:column;gap:18px}
+h1,h2,h3{font-family:var(--display);margin:0;text-wrap:balance;line-height:1.15}
+button,select,input{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.num{font-variant-numeric:tabular-nums}
+.top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
+.brand{display:flex;align-items:center;gap:12px}
+.brand-balls{display:flex;gap:3px}
+.brand-balls span{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font:800 12px/1 var(--display);color:var(--on-ball)}
+.brand h1{font-size:26px;font-weight:800;letter-spacing:-.01em}
+.chips{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;background:var(--panel);border:1px solid var(--line);font-size:13px;color:var(--muted)}
+.chip i{width:8px;height:8px;border-radius:50%;background:var(--muted);display:inline-block}
+.chip.on i{background:var(--ok)} .chip.off i{background:var(--bad)}
+.chip strong{color:var(--fg)}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:18px;align-items:start}
+@media (max-width:940px){.layout{grid-template-columns:minmax(0,1fr)}}
+.stage,.side{display:flex;flex-direction:column;gap:18px;min-width:0}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:18px;min-width:0}
+.panel h2{font-size:18px;font-weight:800}
+.panel-head{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.sub{color:var(--muted);font-size:13px}
+.notice{padding:12px 14px;border-radius:10px;background:var(--panel-2);border:1px solid var(--line);font-size:14px}
+.notice.warn{background:var(--warn-bg);border-color:transparent}
+.notice.bad{background:var(--bad-bg);border-color:transparent}
+.notice.good{background:var(--ok-bg);border-color:transparent}
+.ball-area{display:flex;gap:22px;align-items:center;flex-wrap:wrap}
+.ball{--c:var(--accent);width:150px;height:150px;border-radius:50%;flex:none;display:grid;place-items:center;
+  background:radial-gradient(circle at 34% 28%, color-mix(in srgb, var(--c) 55%, #fff) 0 8%, var(--c) 46%, color-mix(in srgb, var(--c) 78%, #000) 100%);
+  box-shadow:0 10px 28px color-mix(in srgb, var(--c) 35%, transparent)}
+.ball .face{width:62%;height:62%;border-radius:50%;background:var(--panel);display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1}
+.ball .face b{font:800 18px/1 var(--display);color:var(--c)}
+.ball .face span{font:800 48px/1 var(--display);color:var(--fg);font-variant-numeric:tabular-nums}
+.ball.empty{--c:var(--line);box-shadow:none;background:var(--line)}
+.ball.pop{animation:pop .45s cubic-bezier(.2,1.4,.4,1)}
+@keyframes pop{from{transform:scale(.6) rotate(-25deg)}to{transform:none}}
+@media (prefers-reduced-motion:reduce){.ball.pop{animation:none}}
+.ball-info{display:flex;flex-direction:column;gap:10px;min-width:0;flex:1}
+.count{font-weight:700;color:var(--muted)} .count strong{color:var(--fg)}
+.recent{display:flex;gap:6px;flex-wrap:wrap}
+.mini-ball{width:40px;height:40px;border-radius:50%;color:var(--on-ball);display:grid;place-items:center;font:800 14px/1 var(--display);font-variant-numeric:tabular-nums}
+.tagline{font-size:13px;color:var(--muted)} .tagline strong{color:var(--fg);font-family:var(--display);font-size:18px}
+.pattern-row{display:flex;gap:12px;align-items:center}
+.pgrid{display:grid;grid-template-columns:repeat(5,12px);gap:2px;flex:none}
+.pgrid span{width:12px;height:12px;border-radius:3px;background:var(--line)}
+.pgrid span.on{background:var(--accent)}
+.controls{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end}
+.btn{border:1px solid var(--line);background:var(--panel);padding:10px 16px;border-radius:10px;font-weight:600}
+.btn:hover:not(:disabled){border-color:var(--fg)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.primary{background:var(--fg);color:var(--bg);border-color:var(--fg);font-size:17px;padding:14px 22px}
+.btn.go{background:var(--ok);color:#fff;border-color:var(--ok)}
+.btn.armed{background:var(--bad);color:#fff;border-color:var(--bad)}
+.btn.small{padding:7px 12px;font-size:13px}
+label.field{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--muted);font-weight:600}
+select,input[type=text]{background:var(--panel-2);border:1px solid var(--line);border-radius:10px;padding:10px 12px;min-width:0;font-size:16px}
+.host-alert{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:14px 16px;border-radius:12px;background:var(--accent);color:var(--accent-fg);font-weight:600}
+.host-alert strong{font-family:var(--display);font-size:20px}
+.join{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;max-width:520px}
+.join label{flex:1 1 220px}
+.card{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;max-width:460px;width:100%}
+.card .hd{font:800 clamp(22px,5vw,32px)/1 var(--display);text-align:center;padding:8px 0;border-radius:10px;color:var(--on-ball)}
+.cell{aspect-ratio:1;border:1px solid var(--line);background:var(--panel-2);border-radius:10px;display:grid;place-items:center;
+  font:700 clamp(18px,4.6vw,28px)/1 var(--display);font-variant-numeric:tabular-nums;position:relative;padding:0;max-width:100%;color:var(--fg)}
+.cell.marked{background:var(--mark);border-color:var(--accent)}
+.cell.marked::after{content:"";position:absolute;inset:14%;border-radius:50%;border:3px solid var(--accent);opacity:.85}
+.cell.free{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.bingo-btn{width:100%;max-width:460px;border:0;border-radius:16px;padding:18px;background:var(--accent);color:var(--accent-fg);
+  font:800 34px/1 var(--display);letter-spacing:.06em;box-shadow:0 8px 22px color-mix(in srgb,var(--accent) 35%,transparent)}
+.bingo-btn:active:not(:disabled){transform:translateY(2px)}
+.bingo-btn:disabled{opacity:.45;cursor:not-allowed;box-shadow:none}
+.board-scroll{overflow-x:auto}
+.board{display:grid;grid-template-columns:34px repeat(15,minmax(28px,1fr));gap:4px;min-width:520px}
+.board .lt{font:800 18px/1 var(--display);display:grid;place-items:center;color:var(--on-ball);border-radius:6px}
+.bcell{height:30px;border-radius:6px;border:1px solid var(--line);background:var(--panel-2);display:grid;place-items:center;font-size:13px;font-weight:600;color:var(--muted);padding:0;font-variant-numeric:tabular-nums}
+.bcell.called{color:var(--on-ball);border-color:transparent}
+.bcell.last{outline:3px solid var(--fg);outline-offset:1px}
+.claims{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.claim{border:1px solid var(--line);border-radius:12px;padding:10px 12px;display:grid;grid-template-columns:38px minmax(0,1fr) auto;gap:4px 10px;align-items:center}
+.claim .rank{font:800 18px/1 var(--display);color:var(--muted);font-variant-numeric:tabular-nums}
+.claim .who{font-weight:700;overflow-wrap:anywhere}
+.claim .meta,.claim .extra{grid-column:2 / 4;font-size:12.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+.claim .extra.bad{color:var(--bad);font-weight:600}
+.claim details,.claim .actions{grid-column:2 / 4;font-size:13px}
+.claim summary{cursor:pointer;color:var(--muted)}
+.pill{font-size:12px;font-weight:700;padding:3px 9px;border-radius:999px;white-space:nowrap}
+.pill.ok{background:var(--ok-bg);color:var(--ok)} .pill.bad{background:var(--bad-bg);color:var(--bad)}
+.mcard{display:grid;grid-template-columns:repeat(5,32px);gap:3px;margin:8px 0 4px}
+.mcard span{height:32px;border-radius:6px;display:grid;place-items:center;font-size:12px;font-weight:700;background:var(--panel-2);border:1px solid var(--line);font-variant-numeric:tabular-nums;color:var(--muted)}
+.mcard span.c{background:var(--mark);border-color:var(--accent);color:var(--fg)}
+.mcard span.w{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
+.mcard span.x{background:var(--bad);color:#fff;border-color:var(--bad);text-decoration:line-through}
+.mcard span.m{border:2px dashed var(--ok);color:var(--fg)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:var(--muted)}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-2px;margin-right:4px;border:1px solid var(--line)}
+.legend .w{background:var(--accent);border-color:var(--accent)} .legend .c{background:var(--mark);border-color:var(--accent)}
+.legend .x{background:var(--bad);border-color:var(--bad)} .legend .m{border:2px dashed var(--ok)}
+.empty-state{color:var(--muted);font-size:14px;padding:4px 0}
+.plist{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px;max-height:260px;overflow-y:auto}
+.plist li{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;background:var(--panel-2);border:1px solid var(--line);font-size:13px;overflow-wrap:anywhere}
+.plist li i{width:7px;height:7px;border-radius:50%;background:var(--line);flex:none}
+.plist li.on i{background:var(--ok)}
+.plist li button{border:0;background:none;padding:0 2px;color:var(--muted);font-weight:700;font-size:13px;line-height:1}
+.wlist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px;font-size:14px;max-height:240px;overflow-y:auto}
+.wlist li{display:flex;flex-direction:column;gap:2px;border-bottom:1px solid var(--line);padding-bottom:8px}
+.wlist li:last-child{border-bottom:0;padding-bottom:0}
+.wlist .wrow{display:flex;justify-content:space-between;gap:10px;align-items:baseline}
+.wlist .wrow strong{overflow-wrap:anywhere;min-width:0}
+.wlist .wmeta{font-size:12.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+.toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:10px 16px;border-radius:10px;font-weight:600;font-size:14px;max-width:calc(100% - 32px);z-index:20}
+.c-b{--c:var(--b)} .c-i{--c:var(--i)} .c-n{--c:var(--n)} .c-g{--c:var(--g)} .c-o{--c:var(--o)}
+.fill{background:var(--c)}
+body.player .wrap{max-width:520px}
+body.player .top{justify-content:space-between}
+.player-name{font-size:14px;color:var(--muted)} .player-name strong{color:var(--fg)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="brand">
+      <div class="brand-balls" aria-hidden="true"><span class="c-b fill">B</span><span class="c-i fill">I</span><span class="c-n fill">N</span><span class="c-g fill">G</span><span class="c-o fill">O</span></div>
+      <h1 id="title">Bingo Night</h1>
+    </div>
+    <div class="chips">
+      <span class="chip" id="chipConn"><i></i><span>Connecting…</span></span>
+      <span class="chip host-only" hidden>Round&nbsp;<strong class="num" id="chipRound">–</strong></span>
+      <span class="chip host-only" hidden><strong class="num" id="chipOnline">0</strong>&nbsp;players online</span>
+    </div>
+  </header>
+
+  <div id="globalNote" class="notice warn" hidden></div>
+
+  <!-- ================= PLAYER PAGE: name, card, BINGO button ================= -->
+  <section class="panel player-only" id="joinPanel" hidden>
+    <div class="panel-head"><h2>Join the game</h2></div>
+    <form class="join" id="joinForm">
+      <label class="field">Your name
+        <input type="text" id="joinName" maxlength="30" placeholder="e.g. Nadia" autocomplete="nickname" required>
+      </label>
+      <button class="btn primary" id="joinBtn" type="submit">Join</button>
+    </form>
+  </section>
+
+  <section class="panel player-only" id="playerPanel" hidden>
+    <div style="display:flex;flex-direction:column;gap:12px">
+      <div class="notice good" id="roundNote" hidden></div>
+      <div class="player-name">Card for <strong id="playerName"></strong></div>
+      <div class="pattern-row"><div id="playerPatternGrid" class="pgrid" aria-hidden="true"></div><div class="tagline">Winning pattern<br><strong id="playerPattern" aria-live="polite"></strong></div></div>
+      <div class="card" id="card" aria-label="Your bingo card"></div>
+      <button class="bingo-btn" id="bingoBtn">BINGO!</button>
+      <div id="claimStatus"></div>
+    </div>
+  </section>
+
+  <!-- ================= HOST PAGE ================= -->
+  <div class="layout host-only" hidden>
+    <div class="stage">
+      <section class="panel">
+        <div class="ball-area">
+          <div class="ball empty" id="ball"><div class="face"><b id="ballLetter">–</b><span id="ballNum">–</span></div></div>
+          <div class="ball-info">
+            <div class="count" id="callCount">Connecting to the game…</div>
+            <div class="recent" id="recent" aria-label="Previous numbers"></div>
+            <div class="pattern-row"><div class="pgrid" id="patternGrid" aria-hidden="true"></div><div class="tagline">Winning pattern<br><strong id="patternLabel">Normal bingo</strong><br><span id="patternHelp"></span></div></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" id="hostPanel">
+        <div class="panel-head"><h2>Caller controls</h2><span class="sub">Space bar also calls the next number</span></div>
+        <div style="display:flex;flex-direction:column;gap:14px">
+          <div id="hostAlert" class="host-alert" hidden></div>
+          <div class="controls">
+            <button class="btn primary" id="callBtn">Call next number</button>
+            <button class="btn" id="undoBtn">Undo last call</button>
+            <label class="field">Winning pattern
+              <select id="patternSel">
+                <option value="line">Normal: any row, column or diagonal</option>
+                <option value="rowcol">Any row or column (no diagonals)</option>
+                <option value="full">Full card (blackout)</option>
+                <option value="H">Letter H</option>
+                <option value="T">Letter T</option>
+                <option value="C">Letter C</option>
+                <option value="L">Letter L</option>
+                <option value="X">Letter X</option>
+                <option value="corners">Four corners</option>
+                <option value="frame">Outside frame</option>
+              </select>
+            </label>
+            <button class="btn" id="restartBtn">New round (new cards)</button>
+          </div>
+          <div class="sub" id="callHint" hidden></div>
+          <a class="btn" href="/display" target="_blank" rel="noopener noreferrer" id="displayLink" style="align-self:flex-start">Open number display</a>
+          <div class="notice" id="playerLinkBox"></div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head"><h2>Called numbers</h2><span class="sub num" id="boardSub">0 of 75</span></div>
+        <div class="board-scroll"><div class="board" id="board"></div></div>
+      </section>
+    </div>
+
+    <aside class="side">
+      <section class="panel">
+        <div class="panel-head"><h2>Bingo claims</h2><span class="sub">This round, in exact server order</span></div>
+        <div class="legend">
+          <span><i class="w"></i>Winning pattern</span><span><i class="c"></i>Marked and called</span>
+          <span><i class="x"></i>Marked but never called</span><span><i class="m"></i>Called but not marked</span>
+        </div>
+        <ol class="claims" id="claims" style="margin-top:10px"></ol>
+        <div class="empty-state" id="claimsEmpty">No one has pressed BINGO this round.</div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head"><h2>Winners log</h2><span class="sub num" id="winnersCount">0 rounds won</span></div>
+        <ol class="wlist" id="winners"></ol>
+        <div class="empty-state" id="winnersEmpty">No confirmed winners yet this session.</div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head"><h2>Players</h2><span class="sub num" id="playersCount"></span></div>
+        <ul class="plist" id="players"></ul>
+        <div class="controls" style="margin-top:12px">
+          <button class="btn small" id="clearPlayersBtn">Remove all players</button>
+          <button class="btn small" id="resetSessionBtn">Reset entire game</button>
+        </div>
+      </section>
+    </aside>
+  </div>
+</div>
+<div class="toast" id="toast" hidden></div>
+
+<script>
+(function(){
+"use strict";
+const COLS=['B','I','N','G','O'],CC=['c-b','c-i','c-n','c-g','c-o'];
+const PATTERNS={line:'Normal bingo',rowcol:'Row or column',full:'Full card (blackout)',H:'Letter H',T:'Letter T',C:'Letter C',L:'Letter L',X:'Letter X',corners:'Four corners',frame:'Outside frame'};
+const PHELP={line:'Any full row, column or diagonal',rowcol:'Any full row or column. Diagonals do not count.',full:'Every square on the card',corners:'Just the four corner squares'};
+const col5=c=>[0,1,2,3,4].map(r=>r*5+c),row5=r=>[0,1,2,3,4].map(c=>r*5+c);
+const PSHOW={line:row5(2),rowcol:col5(1),full:[...Array(25).keys()],H:[...col5(0),...col5(4),...row5(2)],T:[...row5(0),...col5(2)],
+  C:[...col5(0),...row5(0),...row5(4)],L:[...col5(0),...row5(4)],X:[0,6,12,18,24,4,8,16,20],corners:[0,4,20,24],frame:[...row5(0),...row5(4),...col5(0),...col5(4)]};
+const $=id=>document.getElementById(id);
+const colOf=n=>Math.floor((n-1)/15);
+const label=n=>COLS[colOf(n)]+n;
+function h(tag,props,...kids){const el=document.createElement(tag);if(props)for(const k in props){const v=props[k];if(v==null||v===false)continue;
+  if(k==='class')el.className=v;else if(k==='text')el.textContent=v;else if(k.startsWith('on'))el.addEventListener(k.slice(2),v);else el.setAttribute(k,v===true?'':v);}
+  for(const c of kids){if(c==null||c===false)continue;el.append(c.nodeType?c:document.createTextNode(String(c)));}return el;}
+const store={get(k){try{return localStorage.getItem(k);}catch(e){return null;}},set(k,v){try{v==null?localStorage.removeItem(k):localStorage.setItem(k,v);}catch(e){}}};
+
+const isHost=location.pathname.replace(/\/+$/,'')==='/host';
+document.body.classList.add(isHost?'host':'player');
+if(isHost)document.querySelectorAll('.host-only').forEach(el=>{el.hidden=false;});
+document.querySelectorAll(isHost?'.player-only':'.host-only').forEach(el=>{el.hidden=true;});
+
+let urlKey=null;
+let key=null;
+if(isHost){
+  urlKey=new URLSearchParams(location.search).get('key');
+  key=urlKey||store.get('bingo-host-key');
+}
+let token=isHost?null:store.get('bingo-token');
+const cid=Math.random().toString(36).slice(2,12);
+let D=null,connected=false,ver=0,sending=false,hostBusy=false;
+let marks={round:null,sig:'',list:[]};
+try{const m=JSON.parse(store.get('bingo-marks')||'null');if(m&&Array.isArray(m.list))marks=m;}catch(e){}
+function saveMarks(){store.set('bingo-marks',JSON.stringify(marks));}
+
+async function fetchT(url,opts,ms){
+  const ac=new AbortController();
+  const parentSignal=opts&&opts.signal;
+  if(parentSignal){
+    if(parentSignal.aborted)ac.abort();
+    else parentSignal.addEventListener('abort',()=>ac.abort(),{once:true});
+  }
+  const t=setTimeout(()=>ac.abort(),ms);
+  try{return await fetch(url,Object.assign({cache:'no-store'},opts||{}, {signal:ac.signal}));}
+  finally{clearTimeout(t);}
+}
+
+async function post(url,body){
+  try{
+    const r=await fetchT(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)},12000);
+    const j=await r.json().catch(()=>({}));
+    pollNow();
+    if(!r.ok){toast(j.error||'Something went wrong.');return null;}
+    return j;
+  }catch(e){
+    toast('Cannot reach the game. Check your internet connection and try again.');
+    pollNow();
+    return null;
+  }
+}
+
+async function hostDo(action,extra){
+  if(hostBusy)return null;
+  hostBusy=true;
+  updateHostButtons();
+  try{
+    return await post('/api/host/'+action,Object.assign({key,round:D?.state?.round},extra||{}));
+  }finally{
+    hostBusy=false;
+    updateHostButtons();
+  }
+}
+
+let pollTimer=null,polling=false,pollAbort=null,fails=0;
+async function poll(){
+  if(polling)return;
+  polling=true;
+  clearTimeout(pollTimer);
+  const sentToken=token;
+  const p=new URLSearchParams({v:String(ver),cid,wait:'1'});
+  if(token)p.set('token',token);
+  if(isHost&&key)p.set('key',key);
+  const ac=new AbortController();
+  pollAbort=ac;
+  let abortedForRefresh=false;
+  ac.signal.addEventListener('abort',()=>{abortedForRefresh=true;},{once:true});
+  try{
+    const r=await fetchT('/api/state?'+p.toString(),{signal:ac.signal},22000);
+    if(r.status===200){const d=await r.json();if(sentToken===token)apply(d);else ver=0;}
+    else if(r.status!==204)throw new Error('status '+r.status);
+    fails=0;connected=true;
+  }catch(e){
+    if(!abortedForRefresh){fails++;if(fails>=2)connected=false;}
+  }
+  if(pollAbort===ac)pollAbort=null;
+  polling=false;
+  renderConn();
+  const nextMs=abortedForRefresh?20:(fails?Math.min(4000,1200*fails):(document.hidden?2000:60));
+  pollTimer=setTimeout(poll,nextMs);
+}
+function pollNow(){
+  clearTimeout(pollTimer);
+  if(polling&&pollAbort){pollAbort.abort();return;}
+  if(!polling)poll();
+  else pollTimer=setTimeout(pollNow,100);
+}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)pollNow();});
+window.addEventListener('online',pollNow);
+
+function apply(d){
+  const prev=D;D=d;ver=d.v;
+  if(isHost){
+    if(d.host&&urlKey){store.set('bingo-host-key',urlKey);urlKey=null;}
+    renderHost(prev);
+    return;
+  }
+  if(token&&!d.me){token=null;store.set('bingo-token',null);toast('Please join the game again.');}
+  renderPlayer(prev);
+}
+function renderConn(){const c=$('chipConn');c.className='chip '+(connected?'on':'off');c.querySelector('span').textContent=connected?'Live':(D?'Reconnecting…':'Connecting…');}
+function note(t){const el=$('globalNote');if(!t){el.hidden=true;return;}el.textContent=t;el.hidden=false;}
+
+/* ================= PLAYER ================= */
+function renderPlayer(prev){
+  const me=D.me;
+  $('joinPanel').hidden=!!me;$('playerPanel').hidden=!me;
+  if(!me)return;
+  if(prev&&prev.me&&prev.round!==D.round)showRoundNote('New round! Here is your new card.');
+  $('playerPattern').textContent=PHELP[D.pattern]||PATTERNS[D.pattern];
+  patternGrid('playerPatternGrid', D.pattern);
+  renderCard();
+}
+let roundT=null,lastCardSig='';
+function renderCard(){
+  const me=D.me,card=me.card,sig=card.join(',');
+  if(marks.round!==D.round||marks.sig!==sig){marks={round:D.round,sig,list:[]};saveMarks();}
+  const set=new Set(marks.list);
+  const cardSig=D.round+'|'+sig+'|'+[...set].sort((a,b)=>a-b).join(',');
+  if(cardSig!==lastCardSig){
+    lastCardSig=cardSig;
+    const kids=COLS.map((c,i)=>h('div',{class:'hd fill '+CC[i],text:c,'aria-hidden':'true'}));
+    card.forEach((n,i)=>{
+      if(n===0){kids.push(h('div',{class:'cell free marked'},'Free'));return;}
+      const m=set.has(i);
+      kids.push(h('button',{class:'cell'+(m?' marked':''),'aria-pressed':String(m),'aria-label':label(n)+(m?', marked':''),
+        onclick:()=>{const s=new Set(marks.list);s.has(i)?s.delete(i):s.add(i);marks.list=[...s];saveMarks();renderCard();}},String(n)));
+    });
+    $('card').replaceChildren(...kids);
+  }
+  $('playerName').textContent=me.name;
+  const c=D.myClaim,waiting=c&&c.valid&&!c.rejected;
+  $('bingoBtn').disabled=!D.calls||!!waiting||sending;
+  let msg=null;
+  if(!D.calls)msg=h('div',{class:'notice'},'Waiting for the host to call the first number.');
+  else if(c){
+    if(waiting)msg=h('div',{class:'notice good'},h('strong',{text:'BINGO sent! '}),'You were #'+(c.rank||1)+'. The host is checking your card.');
+    else if(c.valid&&c.rejected)msg=h('div',{class:'notice bad'},'The host did not accept this BINGO. Keep playing.');
+    else msg=h('div',{class:'notice bad'},h('strong',{text:'Not a bingo yet. '}),'Check your card and keep playing.');
+  }
+  $('claimStatus').replaceChildren(...(msg?[msg]:[]));
+}
+function showRoundNote(t){const el=$('roundNote');el.textContent=t;el.hidden=false;clearTimeout(roundT);roundT=setTimeout(()=>{el.hidden=true;},12000);}
+
+/* ================= HOST ================= */
+let lastBallShown=null;
+let lastAlertKey='';
+const armed={};
+const openClaims=new Set();
+
+function arm(id){
+  armed[id]=true;
+  setTimeout(()=>{if(armed[id]){delete armed[id];if(D)renderHost(D);}},4000);
+  renderHost(D);
+}
+
+function updateHostButtons(){
+  if(!D||!D.host||!D.state)return;
+  const S=D.state;
+  const pending=S.pendingValid;
+  $('callBtn').disabled=hostBusy||S.called.length>=75||pending;
+  $('undoBtn').disabled=hostBusy||!S.called.length||pending;
+  $('restartBtn').disabled=hostBusy;
+  $('restartBtn').className='btn'+(armed.restart?' armed':'');
+  $('restartBtn').textContent=armed.restart?'Tap again: deal new cards':'New round (new cards)';
+  $('resetSessionBtn').disabled=hostBusy;
+  $('resetSessionBtn').className='btn small'+(armed.resetSession?' armed':'');
+  $('resetSessionBtn').textContent=armed.resetSession?'Tap again: wipe entire game':'Reset entire game';
+  $('patternSel').disabled=hostBusy||S.patternLocked;
+}
+
+function renderHost(prev){
+  note(D.host?null:'This host link has the wrong key. Use the host link shown in the game window on your computer (also saved in host-link.txt).');
+  if(!D.host||!D.state)return;
+  const S=D.state,P=prev&&prev.state;
+
+  if(!S.claims.length || (P&&P.round!==S.round)){
+    $('hostAlert').hidden=true;
+    lastAlertKey='';
+    openClaims.clear();
+    stopTitleFlash();
+  }else{
+    const firstValid=S.claims.find(c=>c.valid&&!c.rejected);
+    if(firstValid){
+      const alertKey='v:'+firstValid.id;
+      if(alertKey!==lastAlertKey){
+        lastAlertKey=alertKey;
+        showHostAlert(firstValid,true);
+      }
+    }else{
+      const last=S.claims[S.claims.length-1];
+      if(last&&!last.valid){
+        const alertKey='i:'+last.id;
+        if(alertKey!==lastAlertKey&&(!P||S.claims.length>P.claims.length)){
+          lastAlertKey=alertKey;
+          showHostAlert(last,false);
+        }
+      }else{
+        $('hostAlert').hidden=true;
+        stopTitleFlash();
+      }
+    }
+  }
+
+  const called=S.called,calledSet=new Set(called),last=called[called.length-1];
+  $('chipRound').textContent=String(S.round);
+  $('chipOnline').textContent=String(S.players.filter(p=>p.online).length);
+  $('title').textContent='Bingo Night · Host';
+  const ball=$('ball');
+  if(last){
+    ball.className='ball '+CC[colOf(last)];
+    $('ballLetter').textContent=COLS[colOf(last)];
+    $('ballNum').textContent=String(last);
+    if(lastBallShown!==last){lastBallShown=last;void ball.offsetWidth;ball.classList.add('pop');}
+  }else{
+    ball.className='ball empty';$('ballLetter').textContent='–';$('ballNum').textContent='–';lastBallShown=null;
+  }
+  $('callCount').replaceChildren(...(called.length?['Round '+S.round+' · call ',h('strong',{class:'num',text:String(called.length)}),' of 75']:['Round '+S.round+' is ready. Press "Call next number" to start.']));
+  $('recent').replaceChildren(...called.slice(-7,-1).reverse().map(n=>h('span',{class:'mini-ball fill '+CC[colOf(n)],text:String(n),title:label(n)})));
+  $('patternLabel').textContent=PATTERNS[S.pattern]||'Normal bingo';
+  $('patternHelp').textContent=PHELP[S.pattern]||'Mark every highlighted square';
+  patternGrid('patternGrid', S.pattern);
+  if(document.activeElement!==$('patternSel'))$('patternSel').value=S.pattern;
+  updateHostButtons();
+  $('callHint').hidden=!S.pendingValid;
+  $('callHint').textContent='A valid BINGO is waiting. Check the card on the right, then confirm the winner or reject the claim to keep calling.';
+  const link=D.publicUrl?D.publicUrl+'/':(/^(localhost|127\.|\[::1\])/.test(location.hostname)?null:location.origin+'/');
+  $('playerLinkBox').replaceChildren(...(link?['Send players this link: ',h('strong',{text:link}),' ',h('button',{class:'btn small',onclick:()=>copy(link)},'Copy')]:
+    ['The player link is not ready yet. It appears in the game window on your computer and ends in .trycloudflare.com. Players cannot use a "localhost" address.']));
+  renderBoard(S,calledSet,last);
+  renderClaims(S);
+  renderWinners(S);
+  renderPlayers(S);
+}
+
+function patternGrid(id, pattern){
+  const on=new Set(PSHOW[pattern]);
+  $(id).replaceChildren(...Array.from({length:25},(_,i)=>h('span',{class:on.has(i)?'on':''})));
+}
+
+let boardSig='',claimsSig='',winnersSig='';
+function renderBoard(S,calledSet,last){
+  const sg=S.called.join(',');if(sg===boardSig)return;boardSig=sg;
+  const kids=[];
+  for(let c=0;c<5;c++){
+    kids.push(h('div',{class:'lt fill '+CC[c],text:COLS[c]}));
+    for(let k=1;k<=15;k++){
+      const n=c*15+k,isC=calledSet.has(n);
+      const cls='bcell '+CC[c]+(isC?' called fill':'')+(n===last?' last':'');
+      kids.push(h('div',{class:cls,text:String(n)}));
+    }
+  }
+  $('board').replaceChildren(...kids);
+  $('boardSub').textContent=calledSet.size+' of 75';
+}
+
+function renderClaims(S){
+  const list=S.claims;
+  const sg=JSON.stringify([list.map(c=>[c.id,c.valid,c.rejected,c.gapMs,c.validRank]),S.pattern,Object.keys(armed)]);
+  if(sg===claimsSig)return;
+  claimsSig=sg;
+  const firstPending=list.find(x=>x.valid&&!x.rejected);
+  $('claims').replaceChildren(...list.map((c,i)=>{
+    const calledIdx=new Set(c.calledIdx||[]),markSet=new Set(c.marks),lineSet=new Set(c.line);
+    const rankLabel=c.valid?('#'+(c.validRank||1)):'—';
+    const gap=c.valid?(c.validRank===1?'First valid BINGO':'+'+(c.gapMs/1000).toFixed(2)+' s after #1'):'Early tap';
+    const meta=gap+' · after call '+c.callsAtReceipt+(c.lastCalled?' ('+label(c.lastCalled)+')':'')+(c.pattern!==S.pattern?' · pattern then: '+(PATTERNS[c.pattern]||c.pattern):'');
+    const cells=c.card.map((n,j)=>{
+      let cls='';
+      if(n===0)cls=lineSet.has(j)?'w':'c';
+      else if(lineSet.has(j))cls='w';
+      else if(markSet.has(j)&&!calledIdx.has(j))cls='x';
+      else if(markSet.has(j))cls='c';
+      else if(calledIdx.has(j))cls='m';
+      return h('span',{class:cls,text:n===0?'★':String(n)});
+    });
+    const pill=c.valid?(c.rejected?['bad','Rejected']:['ok','Valid bingo']):['bad','Not a bingo'];
+    let actions=null;
+    if(c===firstPending){
+      const ck='c'+c.id,rk='r'+c.id;
+      actions=h('div',{class:'actions controls'},
+        h('button',{class:'btn small '+(armed[ck]?'armed':'go'),onclick:()=>{
+          if(!armed[ck])return arm(ck);
+          delete armed[ck];
+          hostDo('confirm',{claimId:c.id}).then(r=>{if(r)toast('Winner confirmed. Everyone has a new card.');});
+        }},armed[ck]?'Tap again: '+c.name+' wins, new cards':'Confirm winner and deal new cards'),
+        h('button',{class:'btn small'+(armed[rk]?' armed':''),onclick:()=>{
+          if(!armed[rk])return arm(rk);
+          delete armed[rk];
+          hostDo('reject',{claimId:c.id});
+        }},armed[rk]?'Tap again to reject':'Reject'));
+    }
+    const isOpen=openClaims.has(c.id)||(i<5&&c.valid);
+    const det=h('details',isOpen?{open:true}:null,h('summary',null,'Card'),h('div',{class:'mcard'},...cells));
+    det.addEventListener('toggle',()=>{if(det.open)openClaims.add(c.id);else openClaims.delete(c.id);});
+    return h('li',{class:'claim'},
+      h('span',{class:'rank',text:rankLabel}),
+      h('span',{class:'who',text:c.name}),
+      h('span',{class:'pill '+pill[0],text:pill[1]}),
+      h('span',{class:'meta',text:meta}),
+      c.wrong.length?h('span',{class:'extra bad',text:(c.valid?'Outside the winning pattern, marked before being called: ':'Marked before being called: ')+c.wrong.map(label).join(', ')}):null,
+      det,
+      actions);
+  }));
+  $('claimsEmpty').hidden=list.length>0;
+}
+
+function renderWinners(S){
+  const list=S.winners||[];
+  const sg=JSON.stringify(list);
+  if(sg===winnersSig)return;
+  winnersSig=sg;
+  $('winnersCount').textContent=list.length+(list.length===1?' round won':' rounds won');
+  $('winners').replaceChildren(...list.slice().reverse().map(w=>{
+    const sub='Round '+w.round+' · '+(PATTERNS[w.pattern]||w.pattern)+' · '+w.calls+' calls'+(w.winningBall?' ('+label(w.winningBall)+')':'');
+    const ru=w.runnersUp&&w.runnersUp.length
+      ?h('span',{class:'wmeta',text:'Close behind: '+w.runnersUp.map(r=>r.name+' (+'+(r.gapMs/1000).toFixed(2)+'s)').join(', ')})
+      :null;
+    return h('li',null,
+      h('div',{class:'wrow'},h('strong',{text:w.name}),h('span',{class:'sub',text:sub})),
+      ru);
+  }));
+  $('winnersEmpty').hidden=list.length>0;
+}
+
+function renderPlayers(S){
+  const ps=S.players.slice().sort((a,b)=>(b.online-a.online)||a.name.localeCompare(b.name));
+  $('playersCount').textContent=S.players.filter(p=>p.online).length+' online · '+S.players.length+' joined';
+  $('players').replaceChildren(...(ps.length?ps.map(p=>
+    h('li',{class:p.online?'on':'',title:p.online?'Online':'Inactive or disconnected'},
+      h('i'),
+      p.name,
+      h('button',{type:'button','aria-label':'Remove '+p.name,onclick:async()=>{
+        if(!window.confirm('Remove '+p.name+' from this game?'))return;
+        const result=await hostDo('remove',{playerId:p.id});
+        if(result)toast(p.name+' removed.');
+      }},'×'))
+  ):[h('li',null,'Nobody has joined yet')]));
+}
+
+let alertT=null;
+function showHostAlert(c,isValid){
+  const el=$('hostAlert');
+  clearTimeout(alertT);
+  if(isValid){
+    el.replaceChildren(
+      h('strong',{text:'BINGO #'+(c.validRank||1)}),
+      h('span',{text:c.name+' has a valid bingo. Check the card on the right, then confirm.'})
+    );
+    el.hidden=false;
+    ding();
+    startTitleFlash(c.name);
+  }else{
+    el.replaceChildren(
+      h('strong',{text:'Early BINGO'}),
+      h('span',{text:c.name+' pressed BINGO, but it is not a valid bingo yet.'})
+    );
+    el.hidden=false;
+    alertT=setTimeout(()=>{el.hidden=true;},12000);
+  }
+}
+
+let flashT=null;const baseTitle=document.title;
+function startTitleFlash(name){stopTitleFlash();let on=false;flashT=setInterval(()=>{on=!on;document.title=on?'BINGO! '+name:baseTitle;},900);}
+function stopTitleFlash(){clearInterval(flashT);flashT=null;document.title=baseTitle;}
+window.addEventListener('focus',()=>setTimeout(stopTitleFlash,3000));
+let actx=null;
+function primeAudio(){try{if(!actx){const A=window.AudioContext||window.webkitAudioContext;if(A)actx=new A();}else if(actx.state==='suspended')actx.resume();}catch(e){}}
+function ding(){try{if(!actx)return;[0,0.18].forEach(dt=>{const o=actx.createOscillator(),g=actx.createGain(),t=actx.currentTime+dt;o.type='triangle';o.frequency.value=880;
+  g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(.3,t+.02);g.gain.exponentialRampToValueAtTime(.0001,t+.45);
+  o.connect(g).connect(actx.destination);o.start(t);o.stop(t+.5);});}catch(e){}}
+
+let toastT=null;
+function toast(t){const el=$('toast');el.textContent=t;el.hidden=false;clearTimeout(toastT);toastT=setTimeout(()=>{el.hidden=true;},4000);}
+function copy(t){(navigator.clipboard&&window.isSecureContext?navigator.clipboard.writeText(t):Promise.reject()).then(()=>toast('Link copied'),()=>toast('Select the link and copy it'));}
+
+/* ---------- buttons ---------- */
+if(!isHost){
+  $('joinName').value=store.get('bingo-name')||'';
+  $('joinForm').addEventListener('submit',async e=>{
+    e.preventDefault();
+    const name=$('joinName').value.trim();
+    if(!name)return;
+    $('joinBtn').disabled=true;
+    const r=await post('/api/join',{name,token});
+    $('joinBtn').disabled=false;
+    if(r){token=r.token;store.set('bingo-token',token);store.set('bingo-name',name);ver=0;pollNow();}
+  });
+  $('bingoBtn').addEventListener('click',async()=>{
+    if(sending)return;
+    sending=true;$('bingoBtn').disabled=true;
+    const r=await post('/api/bingo',{token,round:D.round,marks:marks.list});
+    sending=false;
+    if(r)toast(r.valid?'BINGO sent! The host is checking your card.':'BINGO sent, but it is not a bingo yet.');
+    if(D&&D.me)renderCard();
+  });
+}else{
+  $('callBtn').addEventListener('click',()=>{primeAudio();$('callBtn').blur();hostDo('call');});
+  $('undoBtn').addEventListener('click',()=>{primeAudio();$('undoBtn').blur();hostDo('undo');});
+  $('patternSel').addEventListener('change',e=>{e.target.blur();hostDo('pattern',{pattern:e.target.value});});
+  $('displayLink').addEventListener('click',e=>{
+    e.preventDefault();
+    window.open('/display','_blank','popup,noopener,noreferrer,width=960,height=720');
+  });
+  $('restartBtn').addEventListener('click',async()=>{
+    $('restartBtn').blur();
+    if(hostBusy||!D?.host)return;
+    if(!armed.restart)return arm('restart');
+    delete armed.restart;
+    const r=await hostDo('restart');
+    if(r)toast('New round started. Everyone has a new card.');
+  });
+  $('clearPlayersBtn').addEventListener('click',async()=>{
+    $('clearPlayersBtn').blur();
+    if(!D?.state?.players.length||!window.confirm('Remove all players? Everyone will need to join again.'))return;
+    if(await hostDo('clear-players'))toast('All players removed.');
+  });
+  $('resetSessionBtn').addEventListener('click',async()=>{
+    $('resetSessionBtn').blur();
+    if(hostBusy||!D?.host)return;
+    if(!armed.resetSession)return arm('resetSession');
+    delete armed.resetSession;
+    if(await hostDo('reset-session'))toast('Game reset to Round 1.');
+  });
+  document.addEventListener('keydown',e=>{
+    if(!(D&&D.host))return;
+    const t=e.target;
+    if(t&&(t.tagName==='INPUT'||t.tagName==='SELECT'||t.tagName==='SUMMARY'||(t.tagName==='BUTTON'&&t.id!=='callBtn')))return;
+    if(e.key===' '){
+      e.preventDefault();
+      if(e.repeat||hostBusy)return;
+      if(D.state&&D.state.pendingValid){toast('A valid BINGO is waiting. Confirm or reject it first.');return;}
+      primeAudio();
+      hostDo('call');
+    }
+  });
+  document.addEventListener('pointerdown',primeAudio,{once:true});
+  if(location.search)history.replaceState(null,'','/host');
+}
+poll();
+})();
+</script>
+</body>
+</html>

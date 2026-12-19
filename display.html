@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bingo · Number display</title>
+<style>
+*{box-sizing:border-box}
+:root{--paper:#f2f3f8;--ink:#1a1c29;--tile:#fff;--b:#2c6be0;--i:#d8433a;--n:#7448d0;--g:#1b9356;--o:#d98207}
+@media(prefers-color-scheme:dark){:root{--paper:#141929;--ink:#f1f3fa;--tile:#202739;--b:#6a98f2;--i:#f2776d;--n:#a688f2;--g:#46c985;--o:#f3ad4b}}
+.B{--call:var(--b)} .I{--call:var(--i)} .N{--call:var(--n)} .G{--call:var(--g)} .O{--call:var(--o)}
+body{margin:0;height:100vh;height:100dvh;display:flex;flex-direction:column;background:var(--paper);color:var(--ink);font-family:system-ui,sans-serif}
+output{color:var(--call,var(--ink));flex:1;display:grid;place-items:center;font-size:min(38vw,48vh);font-weight:800;font-variant-numeric:tabular-nums;letter-spacing:-.055em;line-height:1}
+section{padding:0 clamp(12px,4vw,56px) 3vh}
+h1{font-size:clamp(16px,2.3vh,26px);margin:0 0 .6em;color:var(--ink)}
+ol{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;align-content:flex-start;gap:.45em;max-height:34vh;overflow:auto;font-size:clamp(19px,3.6vh,40px)}
+li{padding:.15em .55em;color:var(--call);background:var(--tile);border:2px solid currentColor;border-radius:.35em;font-weight:650;font-variant-numeric:tabular-nums}
+.status{position:fixed;top:12px;right:16px;padding:6px 12px;border-radius:999px;background:var(--tile);border:1px solid currentColor;font-size:13px;font-weight:600;opacity:.85}
+</style>
+</head>
+<body>
+<div class="status" id="connStatus" hidden>Reconnecting…</div>
+<output aria-live="polite" aria-label="Latest call">—</output>
+<section hidden aria-labelledby="historyTitle"><h1 id="historyTitle">Previous calls · newest first</h1><ol></ol></section>
+<script>
+const face=document.querySelector('output');
+const historyPanel=document.querySelector('section');
+const calls=document.querySelector('ol');
+const statusEl=document.getElementById('connStatus');
+let lastKey,fails=0;
+const label=n=>'BINGO'[Math.floor((n-1)/15)]+n;
+function render(number,previous){
+  const key=[number,...previous].join(',');
+  if(key===lastKey)return;
+  lastKey=key;
+  face.textContent=number===null?'—':label(number);
+  face.className=number===null?'':face.textContent[0];
+  calls.replaceChildren(...previous.map(n=>{
+    const item=document.createElement('li');
+    item.textContent=label(n);
+    item.className=item.textContent[0];
+    return item;
+  }));
+  calls.scrollTop=0;
+  historyPanel.hidden=!previous.length;
+}
+async function refresh(){
+  const ac=new AbortController();
+  const t=setTimeout(()=>ac.abort(),4000);
+  try{
+    const response=await fetch('/api/display',{cache:'no-store',credentials:'omit',signal:ac.signal});
+    if(!response.ok)throw Error('Connection interrupted');
+    const {number,previous}=await response.json();
+    render(number,previous);
+    fails=0;
+    statusEl.hidden=true;
+  }catch{
+    if(++fails>=6)statusEl.hidden=false;
+  }finally{
+    clearTimeout(t);
+  }
+  setTimeout(refresh,600);
+}
+refresh();
+</script>
+</body>
+</html>
