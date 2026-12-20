@@ -46,3 +46,11 @@ A lightweight, zero-dependency Bingo web app built for Zoom events. Every `BINGO
 ```bash
 node test.js
 ```
+
+## Contributing
+
+Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines and local setup.
+
+## License
+
+Released under the [MIT License](LICENSE).
