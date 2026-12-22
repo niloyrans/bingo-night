@@ -27,6 +27,7 @@ const face=document.querySelector('output');
 const historyPanel=document.querySelector('section');
 const calls=document.querySelector('ol');
 const statusEl=document.getElementById('connStatus');
+const displayKey=decodeURIComponent((location.hash||'').replace(/^#/,''));
 let lastKey,fails=0;
 const label=n=>'BINGO'[Math.floor((n-1)/15)]+n;
 function render(number,previous){
@@ -48,7 +49,7 @@ async function refresh(){
   const ac=new AbortController();
   const t=setTimeout(()=>ac.abort(),4000);
   try{
-    const response=await fetch('/api/display',{cache:'no-store',credentials:'omit',signal:ac.signal});
+    const response=await fetch('/api/display',{cache:'no-store',credentials:'omit',headers:{'X-Host-Key':displayKey},signal:ac.signal});
     if(!response.ok)throw Error('Connection interrupted');
     const {number,previous}=await response.json();
     render(number,previous);

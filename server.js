@@ -43,14 +43,18 @@ const SHAPES = {
 // ---------- game state & persistence ----------
 function freshGame(hostKey) {
   return {
-    hostKey: hostKey || crypto.randomBytes(5).toString("hex"),
+    hostKey: hostKey || crypto.randomBytes(16).toString("hex"),
+    joinCode: process.env.JOIN_CODE || String(crypto.randomInt(1000, 10000)),
     round: 1,
     called: [],
+    calledAt: [],
+    canUndo: false,
     patternLocked: false,
     pattern: "rowcol",
     claims: [],
     players: {},
     winners: [],
+    auditLog: [],
     seq: 0,
   };
 }
@@ -60,9 +64,15 @@ function loadSavedGame() {
     const raw = JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
     if (!raw || typeof raw !== "object") return null;
     const g = freshGame(typeof raw.hostKey === "string" && raw.hostKey ? raw.hostKey : undefined);
+    if (typeof raw.joinCode === "string" && /^\d{4,8}$/.test(raw.joinCode)) g.joinCode = raw.joinCode;
     if (Number.isInteger(raw.round) && raw.round >= 1) g.round = raw.round;
     if (Array.isArray(raw.called)) {
       g.called = raw.called.filter((n) => Number.isInteger(n) && n >= 1 && n <= 75);
+    }
+    if (Array.isArray(raw.calledAt) && raw.calledAt.length === g.called.length) {
+      g.calledAt = raw.calledAt.map((t) => (Number.isFinite(t) ? t : Date.now()));
+    } else {
+      g.calledAt = g.called.map(() => Date.now());
     }
     g.patternLocked = Boolean(raw.patternLocked);
     if (typeof raw.pattern === "string" && Object.hasOwn(SHAPES, raw.pattern)) g.pattern = raw.pattern;
@@ -70,11 +80,13 @@ function loadSavedGame() {
     if (raw.players && typeof raw.players === "object" && !Array.isArray(raw.players)) {
       for (const [id, p] of Object.entries(raw.players)) {
         if (p && typeof p.token === "string" && Array.isArray(p.card) && p.card.length === 25) {
+          if (!Number.isInteger(p.activeFromRound)) p.activeFromRound = 1;
           g.players[id] = p;
         }
       }
     }
     if (Array.isArray(raw.winners)) g.winners = raw.winners;
+    if (Array.isArray(raw.auditLog)) g.auditLog = raw.auditLog;
     if (Number.isInteger(raw.seq) && raw.seq >= 0) g.seq = raw.seq;
     return g;
   } catch {
@@ -100,13 +112,16 @@ function writeDataSync() {
   const tmpFile = DATA_FILE + ".tmp";
   const payload = JSON.stringify({
     hostKey: G.hostKey,
+    joinCode: G.joinCode,
     round: G.round,
     called: G.called,
+    calledAt: G.calledAt,
     patternLocked: G.patternLocked,
     pattern: G.pattern,
     claims: G.claims,
     players: G.players,
     winners: G.winners,
+    auditLog: G.auditLog,
     seq: G.seq,
   });
   fs.writeFileSync(tmpFile, payload);
@@ -152,16 +167,17 @@ function cardsInUse(exceptId) {
 }
 
 // A square counts only if the player marked it AND its number was really called.
+// Strict marking: any marked square that was never called invalidates the claim.
 function judge(card, marks, calledSet, pattern) {
   const marked = new Set(marks);
-  const ok = (i) => i === 12 || (marked.has(i) && calledSet.has(card[i]));
-  const shape = (SHAPES[pattern] || SHAPES.line).find((s) => s.every(ok)) || null;
   const wrong = [...marked]
     .filter((i) => i !== 12 && !calledSet.has(card[i]))
     .map((i) => card[i])
     .sort((a, b) => a - b);
+  const ok = (i) => i === 12 || (marked.has(i) && calledSet.has(card[i]));
+  const shape = (SHAPES[pattern] || SHAPES.line).find((s) => s.every(ok)) || null;
   const calledIdx = card.map((n, i) => (n !== 0 && calledSet.has(n) ? i : -1)).filter((i) => i >= 0);
-  return { valid: !!shape, line: shape || [], wrong, calledIdx };
+  return { valid: !!shape && wrong.length === 0, line: shape || [], wrong, calledIdx };
 }
 
 // ---------- who is online ----------
@@ -190,12 +206,77 @@ const onlineCheckInterval = setInterval(() => {
 }, 2500);
 onlineCheckInterval.unref();
 
-// ---------- long-poll waiters ----------
+// ---------- long-poll waiters & security helpers ----------
 const waiters = new Set();
+const MAX_WAITERS = 500;
+const MAX_SEEN = 1000;
+const SEC_HEADERS = {
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
+};
 function sendJson(res, code, obj) {
   if (res.writableEnded) return;
-  res.writeHead(code, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+  res.writeHead(code, { "Content-Type": "application/json", "Cache-Control": "no-store", ...SEC_HEADERS });
   res.end(obj === undefined ? "" : JSON.stringify(obj));
+}
+
+function getClientIp(req) {
+  const cf = req.headers["cf-connecting-ip"];
+  if (typeof cf === "string" && cf.trim()) return cf.trim();
+  return req.socket?.remoteAddress || "unknown";
+}
+
+function isValidHostKey(candidate) {
+  if (typeof candidate !== "string" || !candidate) return false;
+  const a = Buffer.from(candidate);
+  const b = Buffer.from(G.hostKey);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+const hostKeyFails = new Map();
+function checkHostLockout(ip) {
+  const rec = hostKeyFails.get(ip);
+  if (!rec) return false;
+  if (Date.now() < rec.until) return true;
+  if (Date.now() - rec.first > 60000) hostKeyFails.delete(ip);
+  return false;
+}
+function noteHostFail(ip) {
+  const now = Date.now();
+  const rec = hostKeyFails.get(ip);
+  if (!rec || now - rec.first > 60000) {
+    hostKeyFails.set(ip, { count: 1, first: now, until: 0 });
+  } else {
+    rec.count += 1;
+    if (rec.count >= 10) rec.until = now + 60000;
+  }
+}
+
+const joinFails = new Map();
+const joinSuccess = new Map();
+function checkJoinRate(ip, isFail = false) {
+  const now = Date.now();
+  if (isFail) {
+    const rec = joinFails.get(ip);
+    if (!rec || now - rec.first > 60000) joinFails.set(ip, { count: 1, first: now, until: 0 });
+    else {
+      rec.count += 1;
+      if (rec.count >= 10) rec.until = now + 60000;
+    }
+    return;
+  }
+  const failRec = joinFails.get(ip);
+  if (failRec && now < failRec.until) return "Too many wrong join codes. Try again in a minute.";
+  const okRec = joinSuccess.get(ip);
+  if (okRec && now - okRec.first <= 60000 && okRec.count >= 60) return "Too many joins from this network. Try again in a minute.";
+  return null;
+}
+function noteJoinSuccess(ip) {
+  const now = Date.now();
+  const rec = joinSuccess.get(ip);
+  if (!rec || now - rec.first > 60000) joinSuccess.set(ip, { count: 1, first: now });
+  else rec.count += 1;
 }
 
 function versionFor(isHost) {
@@ -220,7 +301,15 @@ function buildStatePayload(isHost, token) {
     pattern: G.pattern,
     calls: G.called.length,
     myClaim,
-    me: player ? { id: player.id, name: player.name, card: player.card } : null,
+    me: player
+      ? {
+          id: player.id,
+          name: player.name,
+          card: player.card,
+          active: (player.activeFromRound || 1) <= G.round,
+          activeFromRound: player.activeFromRound || 1,
+        }
+      : null,
   };
 }
 
@@ -253,13 +342,21 @@ function publicState() {
     v: hostVer,
     state: {
       round: G.round,
+      joinCode: G.joinCode,
       called: G.called,
+      canUndo: G.canUndo && G.called.length > 0 && Date.now() - (G.calledAt[G.calledAt.length - 1] || 0) <= 10000,
       patternLocked: G.patternLocked,
       pattern: G.pattern,
       online: seen.size,
-      players: Object.values(G.players).map((p) => ({ id: p.id, name: p.name, online: online.has(p.id) })),
+      players: Object.values(G.players).map((p) => ({
+        id: p.id,
+        name: p.name,
+        online: online.has(p.id),
+        waiting: (p.activeFromRound || 1) > G.round,
+      })),
       claims: G.claims.map((c) => ({ ...c, gapMs: firstValid ? Math.max(0, c.at - firstValid.at) : 0 })),
       winners: G.winners,
+      auditLog: G.auditLog.slice(-30),
       pendingValid: G.claims.some((c) => c.valid && !c.rejected),
     },
   };
@@ -274,41 +371,89 @@ const cleanName = (s) =>
     .trim()
     .slice(0, 30);
 
-function join(body) {
+function join(body, req) {
+  const ip = getClientIp(req);
+  const rateErr = checkJoinRate(ip, false);
+  if (rateErr) return [429, { error: rateErr }];
+
   const name = cleanName(body.name);
   if (!name) return [400, { error: "Please type your name." }];
+
   const existing = body.token && byToken.get(body.token);
+  const lower = name.toLowerCase();
+  const clash = Object.values(G.players).find((other) => other.id !== existing?.id && other.name.toLowerCase() === lower);
+  if (clash) return [409, { error: "That name is already taken. Please add your last initial." }];
+
   let p = existing;
   if (p) {
+    if (p.name !== name && (G.patternLocked || G.called.length > 0)) {
+      return [409, { error: "Names are locked once the round has started." }];
+    }
     p.name = name;
   } else {
+    const code = String(body.code || "").trim();
+    if (code !== G.joinCode) {
+      checkJoinRate(ip, true);
+      return [403, { error: "Wrong join code. Ask the host for the 4-digit code." }];
+    }
     if (Object.keys(G.players).length >= MAX_PLAYERS) return [403, { error: "The game is full." }];
     const id = crypto.randomBytes(6).toString("hex");
-    p = { id, name, token: crypto.randomBytes(16).toString("hex"), card: dealUnique(cardsInUse()), joinedAt: Date.now() };
+    const activeFromRound = G.called.length > 0 ? G.round + 1 : G.round;
+    p = {
+      id,
+      name,
+      token: crypto.randomBytes(16).toString("hex"),
+      card: dealUnique(cardsInUse()),
+      joinedAt: Date.now(),
+      activeFromRound,
+      blockedUntilCall: 0,
+    };
     G.players[id] = p;
     byToken.set(p.token, p);
+    noteJoinSuccess(ip);
   }
   changed(false, true);
   return [200, { token: p.token, id: p.id }];
+}
+
+function completedAtCallIndex(card, line) {
+  if (!line || !line.length) return null;
+  const needed = new Set(line.filter((i) => i !== 12).map((i) => card[i]));
+  if (!needed.size) return G.called.length;
+  for (let i = 0; i < G.called.length; i++) {
+    needed.delete(G.called[i]);
+    if (!needed.size) return i + 1;
+  }
+  return G.called.length;
 }
 
 const lastClaim = new Map();
 function bingo(body) {
   const p = body.token && byToken.get(body.token);
   if (!p) return [401, { error: "Please join the game again." }];
+  if ((p.activeFromRound || 1) > G.round) {
+    return [403, { error: "You joined after this round started. Your card will be active in the next round." }];
+  }
   if (body.round !== G.round) return [409, { error: "A new round started. Check your new card." }];
   if (!G.called.length) return [400, { error: "No numbers have been called yet." }];
+  if (p.blockedUntilCall && G.called.length < p.blockedUntilCall) {
+    return [403, { error: "Your previous claim was rejected. Wait for the next number before claiming again." }];
+  }
   const now = Date.now();
   const pending = G.claims.find((c) => c.playerId === p.id && c.valid && !c.rejected);
   if (pending) return [200, { rank: pending.validRank, valid: true }];
+  if (now - (lastClaim.get(p.id) || 0) < 3000) return [429, { error: "Please wait a moment before sending another claim." }];
+  if (G.claims.length >= 300) return [400, { error: "Claim limit reached for this round." }];
+
   const marks = Array.isArray(body.marks) ? [...new Set(body.marks.filter((i) => Number.isInteger(i) && i >= 0 && i < 25))] : [];
   const r = judge(p.card, marks, new Set(G.called), G.pattern);
-  if (!r.valid) {
-    if (now - (lastClaim.get(p.id) || 0) < 3000) return [429, { error: "Check your card before sending another claim." }];
-    if (G.claims.length >= 300) return [400, { error: "Your card does not yet complete the winning pattern." }];
-  }
   lastClaim.set(p.id, now);
   const validRank = r.valid ? G.claims.filter((c) => c.valid).length + 1 : null;
+  const completedCall = r.valid ? completedAtCallIndex(p.card, r.line) : null;
+  const callsLate = completedCall ? Math.max(0, G.called.length - completedCall) : 0;
+  const completedAt = completedCall && G.calledAt[completedCall - 1] ? G.calledAt[completedCall - 1] : null;
+  const reactionMs = completedAt ? Math.max(0, now - completedAt) : null;
+
   const claim = {
     id: crypto.randomBytes(5).toString("hex"),
     seq: ++G.seq,
@@ -317,6 +462,10 @@ function bingo(body) {
     at: now,
     callsAtReceipt: G.called.length,
     lastCalled: G.called[G.called.length - 1],
+    completedCall,
+    callsLate,
+    reactionMs,
+    fastFlag: reactionMs !== null && reactionMs < 1000,
     valid: r.valid,
     validRank,
     line: r.line,
@@ -329,22 +478,37 @@ function bingo(body) {
   };
   G.claims.push(claim);
   changed(r.valid);
-  return [200, { rank: claim.validRank, valid: claim.valid }];
+  return [200, { rank: claim.validRank, valid: claim.valid, wrong: r.wrong }];
 }
 
 function newRound() {
   G.round += 1;
   G.patternLocked = false;
   G.called = [];
+  G.calledAt = [];
+  G.canUndo = false;
   G.claims = [];
   lastClaim.clear();
   const taken = cardsInUse();
-  for (const p of Object.values(G.players)) p.card = dealUnique(taken);
+  for (const p of Object.values(G.players)) {
+    p.card = dealUnique(taken);
+    p.blockedUntilCall = 0;
+    if ((p.activeFromRound || 1) > G.round) p.activeFromRound = G.round;
+  }
 }
 
-function host(action, body) {
-  if (body.key !== G.hostKey) return [403, { error: "Wrong host key." }];
-  if (action !== "reset-session" && body.round !== G.round) return [409, { error: "The round has already changed." }];
+function host(action, body, req) {
+  const ip = getClientIp(req);
+  if (checkHostLockout(ip)) return [429, { error: "Too many wrong host keys. Try again in a minute." }];
+  const key = req.headers["x-host-key"] || body.key;
+  if (!isValidHostKey(key)) {
+    noteHostFail(ip);
+    return [403, { error: "Wrong host key." }];
+  }
+  hostKeyFails.delete(ip);
+  if (action !== "reset-session" && action !== "new-join-code" && body.round !== G.round) {
+    return [409, { error: "The round has already changed." }];
+  }
   if ((action === "call" || action === "undo") && G.claims.some((c) => c.valid && !c.rejected)) {
     return [409, { error: "A valid BINGO is waiting. Confirm or reject it first." }];
   }
@@ -355,13 +519,22 @@ function host(action, body) {
       for (let i = 1; i <= 75; i++) if (!calledSet.has(i)) rest.push(i);
       if (!rest.length) return [400, { error: "All 75 numbers have been called." }];
       G.called.push(rest[crypto.randomInt(rest.length)]);
+      G.calledAt.push(Date.now());
+      G.canUndo = true;
       G.patternLocked = true;
       break;
     }
-    case "undo":
+    case "undo": {
       if (!G.called.length) return [400, { error: "No numbers to undo." }];
-      G.called.pop();
+      if (!G.canUndo) return [409, { error: "Only one undo is allowed per call." }];
+      const lastAt = G.calledAt[G.calledAt.length - 1] || 0;
+      if (Date.now() - lastAt > 10000) return [409, { error: "Undo is only allowed within 10 seconds of calling a number." }];
+      const undone = G.called.pop();
+      G.calledAt.pop();
+      G.canUndo = false;
+      G.auditLog.push({ round: G.round, action: "undo", detail: "Undid " + "BINGO"[Math.floor((undone - 1) / 15)] + undone, at: Date.now() });
       break;
+    }
     case "pattern":
       if (G.patternLocked) return [409, { error: "Choose the next pattern when a new round starts." }];
       if (!Object.hasOwn(SHAPES, body.pattern)) return [400, { error: "Unknown pattern." }];
@@ -390,10 +563,19 @@ function host(action, body) {
       const c = G.claims.find((x) => x.id === body.claimId);
       if (!c) return [404, { error: "That claim is gone." }];
       c.rejected = true;
+      const pl = G.players[c.playerId];
+      if (pl) pl.blockedUntilCall = G.called.length + 1;
+      G.auditLog.push({ round: G.round, action: "reject", detail: `Rejected ${c.name} (#${c.validRank || "-"})`, at: Date.now() });
       break;
     }
     case "restart":
+      if (G.called.length || G.claims.some((c) => c.valid && !c.rejected)) {
+        G.auditLog.push({ round: G.round, action: "new-round", detail: `Started new round after ${G.called.length} calls`, at: Date.now() });
+      }
       newRound();
+      break;
+    case "new-join-code":
+      G.joinCode = String(crypto.randomInt(1000, 10000));
       break;
     case "remove": {
       const p = G.players[body.playerId];
@@ -449,23 +631,45 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://x");
   try {
     if (req.method === "GET" && url.pathname === "/api/display") {
+      const ip = getClientIp(req);
+      if (checkHostLockout(ip)) return sendJson(res, 429, { error: "Too many wrong host keys. Try again in a minute." });
+      const key = req.headers["x-host-key"] || url.searchParams.get("key");
+      if (!isValidHostKey(key)) {
+        noteHostFail(ip);
+        return sendJson(res, 403, { error: "Host key required." });
+      }
+      hostKeyFails.delete(ip);
       return sendJson(res, 200, { number: G.called.at(-1) ?? null, previous: G.called.slice(0, -1).reverse() });
     }
     if (req.method === "GET" && url.pathname === "/display") {
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", ...SEC_HEADERS });
       return res.end(DISPLAY_HTML);
     }
     if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/host")) {
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", ...SEC_HEADERS });
       return res.end(APP_HTML);
     }
     if (req.method === "GET" && url.pathname === "/api/state") {
       const q = url.searchParams;
+      const ip = getClientIp(req);
       const token = q.get("token");
-      const isHost = q.get("key") === G.hostKey;
+      const rawKey = req.headers["x-host-key"] || q.get("key");
+      let isHost = false;
+      if (rawKey) {
+        if (!checkHostLockout(ip) && isValidHostKey(rawKey)) {
+          isHost = true;
+          hostKeyFails.delete(ip);
+        } else {
+          noteHostFail(ip);
+        }
+      }
       const player = token ? byToken.get(token) : null;
       const visitor = player ? "p:" + token : isHost ? "h:" + (q.get("cid") || "") : "v:" + (q.get("cid") || "").slice(0, 40);
       const isNew = !seen.has(visitor);
+      if (isNew && seen.size >= MAX_SEEN) {
+        const firstKey = seen.keys().next().value;
+        if (firstKey) seen.delete(firstKey);
+      }
       seen.set(visitor, Date.now());
       if (isNew && player) {
         const sig = seen.size + "|" + [...onlinePlayerIds()].sort().join(",");
@@ -480,6 +684,7 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, buildStatePayload(isHost, token));
       }
       if (q.get("wait") === "1") {
+        if (waiters.size >= MAX_WAITERS) return sendJson(res, 503, { error: "Server busy." });
         const w = { res, isHost, token, visitor, timer: null };
         w.timer = setTimeout(() => {
           waiters.delete(w);
@@ -494,9 +699,9 @@ const server = http.createServer(async (req, res) => {
       }
       return sendJson(res, 204);
     }
-    if (req.method === "POST" && url.pathname === "/api/join") return sendJson(res, ...join(await readBody(req)));
+    if (req.method === "POST" && url.pathname === "/api/join") return sendJson(res, ...join(await readBody(req), req));
     if (req.method === "POST" && url.pathname === "/api/bingo") return sendJson(res, ...bingo(await readBody(req)));
-    if (req.method === "POST" && url.pathname.startsWith("/api/host/")) return sendJson(res, ...host(url.pathname.slice(10), await readBody(req)));
+    if (req.method === "POST" && url.pathname.startsWith("/api/host/")) return sendJson(res, ...host(url.pathname.slice(10), await readBody(req), req));
     if (url.pathname === "/api/health") return sendJson(res, 200, { ok: true });
     sendJson(res, 404, { error: "Not found" });
   } catch (e) {
@@ -510,9 +715,11 @@ function printLinks() {
   const bar = "=".repeat(64);
   const lines = [bar, "  BINGO NIGHT IS RUNNING  (keep this window open & computer awake)", ""];
   if (publicUrl) {
-    lines.push("  PLAYER LINK - paste this in the Zoom chat:", "    " + publicUrl, "");
+    lines.push("  PLAYER LINK - paste this in the Zoom chat:", "    " + publicUrl);
+    lines.push("  JOIN CODE - share this with players:", "    " + G.joinCode, "");
     lines.push("  YOUR HOST PAGE - keep this private:", "    " + publicUrl + "/host?key=" + G.hostKey, "    (or on this computer: http://localhost:" + PORT + "/host?key=" + G.hostKey + ")");
   } else {
+    lines.push("  JOIN CODE - share this with players:", "    " + G.joinCode, "");
     lines.push("  YOUR HOST PAGE - keep this private:", "    http://localhost:" + PORT + "/host?key=" + G.hostKey, "");
     lines.push(tunnelMsg);
   }
@@ -568,7 +775,6 @@ function startTunnel() {
   });
   let buf = "";
   const onData = (d) => {
-    process.stderr.write(d);
     buf = (buf + String(d)).slice(-4000);
     const all = buf.match(URL_RE);
     if (all) setPublicUrl(all[all.length - 1]);
@@ -606,4 +812,20 @@ if (require.main === module) {
   });
 }
 
-module.exports = { server, judge, newCard, SHAPES, resetForTest: () => { G = freshGame(); rebuildTokenIndex(); lastClaim.clear(); seen.clear(); waiters.clear(); V++; } };
+module.exports = {
+  server,
+  judge,
+  newCard,
+  SHAPES,
+  resetForTest: () => {
+    G = freshGame();
+    rebuildTokenIndex();
+    lastClaim.clear();
+    hostKeyFails.clear();
+    joinFails.clear();
+    joinSuccess.clear();
+    seen.clear();
+    waiters.clear();
+    V++;
+  },
+};

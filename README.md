@@ -38,6 +38,7 @@ A lightweight, zero-dependency Bingo web app built for Zoom events. Every `BINGO
 | `PORT` | `3000` | Local HTTP port |
 | `MAX_PLAYERS` | `100` | Maximum concurrent players |
 | `HOST_KEY` | Random hex | Custom private host key |
+| `JOIN_CODE` | Random 4-digit | Custom 4-digit player join code |
 | `NO_TUNNEL` | Unset | Set to `1` to disable `cloudflared` |
 | `CLOUDFLARED` | `cloudflared` | Path to `cloudflared` binary |
 

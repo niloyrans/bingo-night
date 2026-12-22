@@ -45,13 +45,18 @@ function testCardAndJudge() {
   const resBad = judge(card, [10, 11, 13, 14], partialCalled, "rowcol");
   assert.strictEqual(resBad.valid, false);
   assert.deepStrictEqual(resBad.wrong, [card[14]]);
+
+  // Strict marking: marking all 25 squares when only 4 are called must be invalid
+  const resAll25 = judge(card, [...Array(25).keys()], calledSet, "rowcol");
+  assert.strictEqual(resAll25.valid, false);
+  assert.strictEqual(resAll25.wrong.length, 20);
   console.log("PASS: unit tests (cards & judge)");
 }
 
-function startServer(port, dataFile, hostKey) {
+function startServer(port, dataFile, hostKey, joinCode = "4242") {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [path.join(__dirname, "server.js")], {
-      env: { ...process.env, PORT: String(port), DATA_FILE: dataFile, HOST_KEY: hostKey, NO_TUNNEL: "1" },
+      env: { ...process.env, PORT: String(port), DATA_FILE: dataFile, HOST_KEY: hostKey, JOIN_CODE: joinCode, NO_TUNNEL: "1" },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let out = "";
@@ -68,10 +73,11 @@ function startServer(port, dataFile, hostKey) {
   });
 }
 
-async function jsonReq(base, method, urlPath, body) {
+async function jsonReq(base, method, urlPath, body, extraHeaders) {
+  const headers = Object.assign({}, body ? { "Content-Type": "application/json" } : {}, extraHeaders || {});
   const res = await fetch(base + urlPath, {
     method,
-    headers: body ? { "Content-Type": "application/json" } : undefined,
+    headers: Object.keys(headers).length ? headers : undefined,
     body: body ? JSON.stringify(body) : undefined,
   });
   const text = await res.text();
@@ -87,21 +93,32 @@ async function runE2E() {
 
   let child = await startServer(port, dataFile, hostKey);
   try {
-    // 1. Check HTML pages (no email field)
+    // 1. Check HTML pages (no email field) & secured /api/display
     const appHtml = await (await fetch(base + "/")).text();
     assert(!appHtml.includes('type="email"'), "Should not contain email input");
     const dispRes = await fetch(base + "/display");
     assert.strictEqual(dispRes.status, 200);
+    const dispNoKey = await jsonReq(base, "GET", "/api/display");
+    assert.strictEqual(dispNoKey.status, 403, "/api/display must require host key");
+    const dispWithKey = await jsonReq(base, "GET", "/api/display", null, { "X-Host-Key": hostKey });
+    assert.strictEqual(dispWithKey.status, 200);
 
-    // 2. Join 50 players concurrently
+    // 2. Join code & 50 players concurrently
+    const badJoin = await jsonReq(base, "POST", "/api/join", { name: "Intruder", code: "0000" });
+    assert.strictEqual(badJoin.status, 403, "Wrong join code must be rejected");
+
     const joins = await Promise.all(
       Array.from({ length: 50 }, (_, i) =>
-        jsonReq(base, "POST", "/api/join", { name: `Player ${i + 1}` })
+        jsonReq(base, "POST", "/api/join", { name: `Player ${i + 1}`, code: "4242" })
       )
     );
     for (const j of joins) assert.strictEqual(j.status, 200);
     const tokens = joins.map((j) => j.data.token);
     assert.strictEqual(new Set(tokens).size, 50);
+
+    // Duplicate name (case-insensitive) must be rejected
+    const dupJoin = await jsonReq(base, "POST", "/api/join", { name: "player 1", code: "4242" });
+    assert.strictEqual(dupJoin.status, 409, "Duplicate name must be rejected");
 
     // Fetch initial state for all 50 players
     const states = await Promise.all(
@@ -134,15 +151,36 @@ async function runE2E() {
       assert.strictEqual(w.data.calls, 1);
     }
 
-    // 4. Early invalid BINGO should NOT take #1 rank from a valid winner
+    // 4. Anti-cheat checks mid-round:
+    // 4a. Renaming mid-round must fail
+    const renameRes = await jsonReq(base, "POST", "/api/join", { name: "Fake Winner", token: tokens[0] });
+    assert.strictEqual(renameRes.status, 409, "Mid-round rename must be rejected");
+
+    // 4b. Late joiner gets a next-round card and cannot claim in Round 1
+    const lateJoin = await jsonReq(base, "POST", "/api/join", { name: "Latecomer", code: "4242" });
+    assert.strictEqual(lateJoin.status, 200);
+    const lateState = await jsonReq(base, "GET", `/api/state?v=0&token=${lateJoin.data.token}&cid=late`);
+    assert.strictEqual(lateState.data.me.active, false);
+    const lateClaim = await jsonReq(base, "POST", "/api/bingo", { token: lateJoin.data.token, round: 1, marks: [0, 1, 2, 3, 4] });
+    assert.strictEqual(lateClaim.status, 403, "Late joiner cannot claim in current round");
+
+    // 4c. Undo works once within 10s, logs to auditLog, and cannot be chained
+    await jsonReq(base, "POST", "/api/host/call", { round: 1 }, { "X-Host-Key": hostKey });
+    const undoRes1 = await jsonReq(base, "POST", "/api/host/undo", { round: 1 }, { "X-Host-Key": hostKey });
+    assert.strictEqual(undoRes1.status, 200);
+    const undoRes2 = await jsonReq(base, "POST", "/api/host/undo", { round: 1 }, { "X-Host-Key": hostKey });
+    assert.strictEqual(undoRes2.status, 409, "Second consecutive undo must be blocked");
+
+    // 4d. Early invalid BINGO / mark-all-25 should NOT take #1 rank from a valid winner
     const earlyTap = await jsonReq(base, "POST", "/api/bingo", {
       token: tokens[0],
       round: 1,
-      marks: [0, 1, 2, 3, 4],
+      marks: [...Array(25).keys()],
     });
     assert.strictEqual(earlyTap.status, 200);
     assert.strictEqual(earlyTap.data.valid, false);
     assert.strictEqual(earlyTap.data.rank, null);
+    assert(earlyTap.data.wrong.length >= 20, "Mark-all-25 must be rejected as invalid");
 
     // Call numbers until at least 2 players have a valid rowcol bingo
     const winnersFound = [];
@@ -150,7 +188,7 @@ async function runE2E() {
       hostState = await jsonReq(base, "GET", `/api/state?v=0&key=${hostKey}&cid=host1`);
       const calledSet = new Set(hostState.data.state.called);
       const ready = [];
-      for (let i = 0; i < 50; i++) {
+      for (let i = 1; i < 50; i++) {
         const markIdx = cards[i].map((n, idx) => (n !== 0 && calledSet.has(n) ? idx : -1)).filter((x) => x >= 0);
         const j = judge(cards[i], markIdx, calledSet, "rowcol");
         if (j.valid) ready.push({ idx: i, marks: markIdx });
@@ -179,9 +217,18 @@ async function runE2E() {
     const blockedCall = await jsonReq(base, "POST", "/api/host/call", { key: hostKey, round: 1 });
     assert.strictEqual(blockedCall.status, 409);
 
+    // Rejecting runner-up (#2) blocks them from re-claiming on the same ball
+    hostState = await jsonReq(base, "GET", `/api/state?v=0&key=${hostKey}&cid=host1`);
+    const secondValidClaim = hostState.data.state.claims.find((c) => c.valid && c.validRank === 2);
+    const rejRes = await jsonReq(base, "POST", "/api/host/reject", { round: 1, claimId: secondValidClaim.id }, { "X-Host-Key": hostKey });
+    assert.strictEqual(rejRes.status, 200);
+    const spamReclaim = await jsonReq(base, "POST", "/api/bingo", { token: tokens[w2.idx], round: 1, marks: w2.marks });
+    assert.strictEqual(spamReclaim.status, 403, "Rejected player cannot re-claim on the same ball");
+
     // Confirm winner #1
     hostState = await jsonReq(base, "GET", `/api/state?v=0&key=${hostKey}&cid=host1`);
     const firstValidClaim = hostState.data.state.claims.find((c) => c.valid && !c.rejected);
+    assert(typeof firstValidClaim.reactionMs === "number", "Reaction time must be recorded");
     const confirmRes = await jsonReq(base, "POST", "/api/host/confirm", {
       key: hostKey,
       round: 1,
@@ -189,12 +236,14 @@ async function runE2E() {
     });
     assert.strictEqual(confirmRes.status, 200);
 
-    // Verify Winners Log + Round 2 + new cards
+    // Verify Winners Log + Audit Log + Latecomer now active in Round 2
     hostState = await jsonReq(base, "GET", `/api/state?v=0&key=${hostKey}&cid=host1`);
     assert.strictEqual(hostState.data.state.round, 2);
     assert.strictEqual(hostState.data.state.winners.length, 1);
     assert.strictEqual(hostState.data.state.winners[0].name, `Player ${w1.idx + 1}`);
-    assert(hostState.data.state.winners[0].runnersUp.length >= 1, "Runner-up should be recorded");
+    assert(hostState.data.state.auditLog.length >= 2, "Undo and reject must be in auditLog");
+    const lateActiveR2 = await jsonReq(base, "GET", `/api/state?v=0&token=${lateJoin.data.token}&cid=late`);
+    assert.strictEqual(lateActiveR2.data.me.active, true, "Late joiner becomes active in Round 2");
 
     // Make a couple calls in Round 2 before testing restart persistence
     await jsonReq(base, "POST", "/api/host/call", { key: hostKey, round: 2 });
@@ -211,8 +260,16 @@ async function runE2E() {
     const restoredHost = await jsonReq(base, "GET", `/api/state?v=0&key=${hostKey}&cid=host1`);
     assert.strictEqual(restoredHost.data.state.round, 2);
     assert.strictEqual(restoredHost.data.state.called.length, 2);
-    assert.strictEqual(restoredHost.data.state.players.length, 50);
+    assert.strictEqual(restoredHost.data.state.players.length, 51);
     assert.strictEqual(restoredHost.data.state.winners.length, 1);
+
+    // 5b. Host key brute-force lockout (using simulated CF-Connecting-IP)
+    for (let k = 0; k < 10; k++) {
+      const bad = await jsonReq(base, "GET", "/api/display", null, { "X-Host-Key": "wrong", "CF-Connecting-IP": "198.51.100.99" });
+      assert.strictEqual(bad.status, 403);
+    }
+    const locked = await jsonReq(base, "GET", "/api/display", null, { "X-Host-Key": "wrong", "CF-Connecting-IP": "198.51.100.99" });
+    assert.strictEqual(locked.status, 429, "Repeated wrong host keys must lock out");
 
     const restoredPlayer = await jsonReq(base, "GET", `/api/state?v=0&token=${tokens[0]}&cid=p0`);
     assert.deepStrictEqual(restoredPlayer.data.me.card, savedCardR2);

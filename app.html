@@ -168,6 +168,9 @@ body.player .top{justify-content:space-between}
       <label class="field">Your name
         <input type="text" id="joinName" maxlength="30" placeholder="e.g. Nadia" autocomplete="nickname" required>
       </label>
+      <label class="field">Join code
+        <input type="text" id="joinCode" inputmode="numeric" maxlength="8" placeholder="4-digit code" autocomplete="off" required style="max-width:140px">
+      </label>
       <button class="btn primary" id="joinBtn" type="submit">Join</button>
     </form>
   </section>
@@ -247,6 +250,10 @@ body.player .top{justify-content:space-between}
         <div class="panel-head"><h2>Winners log</h2><span class="sub num" id="winnersCount">0 rounds won</span></div>
         <ol class="wlist" id="winners"></ol>
         <div class="empty-state" id="winnersEmpty">No confirmed winners yet this session.</div>
+        <div id="auditWrap" hidden style="margin-top:12px;border-top:1px solid var(--line);padding-top:10px">
+          <div class="sub" style="font-weight:700;margin-bottom:6px">Host audit log</div>
+          <ul class="wlist" id="auditLog"></ul>
+        </div>
       </section>
 
       <section class="panel">
@@ -309,9 +316,10 @@ async function fetchT(url,opts,ms){
   finally{clearTimeout(t);}
 }
 
-async function post(url,body){
+async function post(url,body,extraHeaders){
   try{
-    const r=await fetchT(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)},12000);
+    const headers=Object.assign({'Content-Type':'application/json'},extraHeaders||{});
+    const r=await fetchT(url,{method:'POST',headers,body:JSON.stringify(body)},12000);
     const j=await r.json().catch(()=>({}));
     pollNow();
     if(!r.ok){toast(j.error||'Something went wrong.');return null;}
@@ -328,7 +336,7 @@ async function hostDo(action,extra){
   hostBusy=true;
   updateHostButtons();
   try{
-    return await post('/api/host/'+action,Object.assign({key,round:D?.state?.round},extra||{}));
+    return await post('/api/host/'+action,Object.assign({round:D?.state?.round},extra||{}),{'X-Host-Key':key||''});
   }finally{
     hostBusy=false;
     updateHostButtons();
@@ -343,13 +351,14 @@ async function poll(){
   const sentToken=token;
   const p=new URLSearchParams({v:String(ver),cid,wait:'1'});
   if(token)p.set('token',token);
-  if(isHost&&key)p.set('key',key);
   const ac=new AbortController();
   pollAbort=ac;
   let abortedForRefresh=false;
   ac.signal.addEventListener('abort',()=>{abortedForRefresh=true;},{once:true});
   try{
-    const r=await fetchT('/api/state?'+p.toString(),{signal:ac.signal},22000);
+    const opts={signal:ac.signal};
+    if(isHost&&key)opts.headers={'X-Host-Key':key};
+    const r=await fetchT('/api/state?'+p.toString(),opts,22000);
     if(r.status===200){const d=await r.json();if(sentToken===token)apply(d);else ver=0;}
     else if(r.status!==204)throw new Error('status '+r.status);
     fails=0;connected=true;
@@ -412,10 +421,11 @@ function renderCard(){
     $('card').replaceChildren(...kids);
   }
   $('playerName').textContent=me.name;
-  const c=D.myClaim,waiting=c&&c.valid&&!c.rejected;
-  $('bingoBtn').disabled=!D.calls||!!waiting||sending;
+  const c=D.myClaim,waiting=c&&c.valid&&!c.rejected,inactive=me.active===false;
+  $('bingoBtn').disabled=!D.calls||!!waiting||sending||inactive;
   let msg=null;
-  if(!D.calls)msg=h('div',{class:'notice'},'Waiting for the host to call the first number.');
+  if(inactive)msg=h('div',{class:'notice warn'},'You joined after this round started. Your card will activate in Round '+me.activeFromRound+'.');
+  else if(!D.calls)msg=h('div',{class:'notice'},'Waiting for the host to call the first number.');
   else if(c){
     if(waiting)msg=h('div',{class:'notice good'},h('strong',{text:'BINGO sent! '}),'You were #'+(c.rank||1)+'. The host is checking your card.');
     else if(c.valid&&c.rejected)msg=h('div',{class:'notice bad'},'The host did not accept this BINGO. Keep playing.');
@@ -442,7 +452,7 @@ function updateHostButtons(){
   const S=D.state;
   const pending=S.pendingValid;
   $('callBtn').disabled=hostBusy||S.called.length>=75||pending;
-  $('undoBtn').disabled=hostBusy||!S.called.length||pending;
+  $('undoBtn').disabled=hostBusy||!S.canUndo||pending;
   $('restartBtn').disabled=hostBusy;
   $('restartBtn').className='btn'+(armed.restart?' armed':'');
   $('restartBtn').textContent=armed.restart?'Tap again: deal new cards':'New round (new cards)';
@@ -508,8 +518,9 @@ function renderHost(prev){
   $('callHint').hidden=!S.pendingValid;
   $('callHint').textContent='A valid BINGO is waiting. Check the card on the right, then confirm the winner or reject the claim to keep calling.';
   const link=D.publicUrl?D.publicUrl+'/':(/^(localhost|127\.|\[::1\])/.test(location.hostname)?null:location.origin+'/');
-  $('playerLinkBox').replaceChildren(...(link?['Send players this link: ',h('strong',{text:link}),' ',h('button',{class:'btn small',onclick:()=>copy(link)},'Copy')]:
-    ['The player link is not ready yet. It appears in the game window on your computer and ends in .trycloudflare.com. Players cannot use a "localhost" address.']));
+  const codeNodes=[' · Join code: ',h('strong',{class:'num',text:S.joinCode||'----'}),' ',h('button',{class:'btn small',onclick:async()=>{if(await hostDo('new-join-code'))toast('New join code generated.');}},'New code')];
+  $('playerLinkBox').replaceChildren(...(link?['Send players this link: ',h('strong',{text:link}),' ',h('button',{class:'btn small',onclick:()=>copy(link)},'Copy'),...codeNodes]:
+    ['The player link is not ready yet (look for .trycloudflare.com in the game window).',...codeNodes]));
   renderBoard(S,calledSet,last);
   renderClaims(S);
   renderWinners(S);
@@ -547,7 +558,9 @@ function renderClaims(S){
     const calledIdx=new Set(c.calledIdx||[]),markSet=new Set(c.marks),lineSet=new Set(c.line);
     const rankLabel=c.valid?('#'+(c.validRank||1)):'—';
     const gap=c.valid?(c.validRank===1?'First valid BINGO':'+'+(c.gapMs/1000).toFixed(2)+' s after #1'):'Early tap';
-    const meta=gap+' · after call '+c.callsAtReceipt+(c.lastCalled?' ('+label(c.lastCalled)+')':'')+(c.pattern!==S.pattern?' · pattern then: '+(PATTERNS[c.pattern]||c.pattern):'');
+    const rx=c.reactionMs!=null?' · '+(c.reactionMs/1000).toFixed(2)+'s reaction'+(c.fastFlag?' (FAST!)':''):'';
+    const late=c.callsLate>0?' · Late ('+c.callsLate+' call'+(c.callsLate===1?'':'s')+' ago)':'';
+    const meta=gap+rx+late+' · after call '+c.callsAtReceipt+(c.lastCalled?' ('+label(c.lastCalled)+')':'')+(c.pattern!==S.pattern?' · pattern then: '+(PATTERNS[c.pattern]||c.pattern):'');
     const cells=c.card.map((n,j)=>{
       let cls='';
       if(n===0)cls=lineSet.has(j)?'w':'c';
@@ -578,7 +591,7 @@ function renderClaims(S){
     det.addEventListener('toggle',()=>{if(det.open)openClaims.add(c.id);else openClaims.delete(c.id);});
     return h('li',{class:'claim'},
       h('span',{class:'rank',text:rankLabel}),
-      h('span',{class:'who',text:c.name}),
+      h('span',{class:'who',text:c.name+' (#'+c.playerId.slice(0,4)+')'}),
       h('span',{class:'pill '+pill[0],text:pill[1]}),
       h('span',{class:'meta',text:meta}),
       c.wrong.length?h('span',{class:'extra bad',text:(c.valid?'Outside the winning pattern, marked before being called: ':'Marked before being called: ')+c.wrong.map(label).join(', ')}):null,
@@ -589,8 +602,8 @@ function renderClaims(S){
 }
 
 function renderWinners(S){
-  const list=S.winners||[];
-  const sg=JSON.stringify(list);
+  const list=S.winners||[],audit=S.auditLog||[];
+  const sg=JSON.stringify([list,audit]);
   if(sg===winnersSig)return;
   winnersSig=sg;
   $('winnersCount').textContent=list.length+(list.length===1?' round won':' rounds won');
@@ -604,6 +617,10 @@ function renderWinners(S){
       ru);
   }));
   $('winnersEmpty').hidden=list.length>0;
+  $('auditWrap').hidden=!audit.length;
+  $('auditLog').replaceChildren(...audit.slice().reverse().map(a=>
+    h('li',null,h('span',{class:'wmeta',text:'Round '+a.round+' · '+a.detail}))
+  ));
 }
 
 function renderPlayers(S){
@@ -612,7 +629,7 @@ function renderPlayers(S){
   $('players').replaceChildren(...(ps.length?ps.map(p=>
     h('li',{class:p.online?'on':'',title:p.online?'Online':'Inactive or disconnected'},
       h('i'),
-      p.name,
+      p.name+' (#'+p.id.slice(0,4)+')'+(p.waiting?' · next round':''),
       h('button',{type:'button','aria-label':'Remove '+p.name,onclick:async()=>{
         if(!window.confirm('Remove '+p.name+' from this game?'))return;
         const result=await hostDo('remove',{playerId:p.id});
@@ -663,9 +680,10 @@ if(!isHost){
   $('joinForm').addEventListener('submit',async e=>{
     e.preventDefault();
     const name=$('joinName').value.trim();
-    if(!name)return;
+    const code=$('joinCode').value.trim();
+    if(!name||!code)return;
     $('joinBtn').disabled=true;
-    const r=await post('/api/join',{name,token});
+    const r=await post('/api/join',{name,code,token});
     $('joinBtn').disabled=false;
     if(r){token=r.token;store.set('bingo-token',token);store.set('bingo-name',name);ver=0;pollNow();}
   });
@@ -674,7 +692,11 @@ if(!isHost){
     sending=true;$('bingoBtn').disabled=true;
     const r=await post('/api/bingo',{token,round:D.round,marks:marks.list});
     sending=false;
-    if(r)toast(r.valid?'BINGO sent! The host is checking your card.':'BINGO sent, but it is not a bingo yet.');
+    if(r){
+      if(r.valid)toast('BINGO sent! The host is checking your card.');
+      else if(r.wrong&&r.wrong.length)toast('Uncalled number(s) marked: '+r.wrong.map(label).join(', ')+'. Unmark them and try again.');
+      else toast('BINGO sent, but it is not a bingo yet.');
+    }
     if(D&&D.me)renderCard();
   });
 }else{
@@ -683,7 +705,7 @@ if(!isHost){
   $('patternSel').addEventListener('change',e=>{e.target.blur();hostDo('pattern',{pattern:e.target.value});});
   $('displayLink').addEventListener('click',e=>{
     e.preventDefault();
-    window.open('/display','_blank','popup,noopener,noreferrer,width=960,height=720');
+    window.open('/display#'+encodeURIComponent(key||''),'_blank','popup,noopener,noreferrer,width=960,height=720');
   });
   $('restartBtn').addEventListener('click',async()=>{
     $('restartBtn').blur();
